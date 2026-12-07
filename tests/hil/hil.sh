@@ -9,8 +9,8 @@
 MODEL_DIR=/home/pi/sign_detector_project/best_ncnn_model
 APP_LOG=/tmp/hil_app.log   # 프로그램 출력 (FPS 로그 등)
 CAN_LOG=/tmp/hil_can.log   # can1 수신 기록 (candump -t a)
-# 실행 파일: 가장 최근에 빌드된 것 (= DeployToPi가 방금 배포한 것)
-ELF=$(find ~/MATLAB_ws -name sign_detector.elf -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-)
+# 실행 파일: pi_app HIL 빌드 (BuildPiApp · pi_app/build.sh가 만듦). 다른 파일로 시험하려면 환경 변수 SIGN_DETECTOR_ELF
+ELF=${SIGN_DETECTOR_ELF:-$HOME/sign_detector_app/build-hil/sign_detector_app}
 
 # ───────────────────────── 공통 ─────────────────────────
 
@@ -31,7 +31,7 @@ can_up() {   # 이미 UP이면 그대로 둠
 
 stop_app() {
     # 프로그램 · candump · CPU 부하 · 인식 정지 파일 정리
-    # (프로세스 이름이 15자에서 잘려 'sign_detector.elf'로는 못 찾음)
+    # (프로세스 이름이 15자에서 잘려 'sign_detector_app'으로는 못 찾음)
     sudo pkill sign_detector
     sleep 0.5
     pkill candump
@@ -52,8 +52,8 @@ start_app() {   # can1 기록 시작 → 프로그램 시작. "@t0" = 시작 직
     rm -f "$CAN_LOG" "$APP_LOG"
     nohup stdbuf -oL candump -t a can1 > "$CAN_LOG" 2>&1 < /dev/null &
     mark t0
-    # sudo: 생성 코드가 실시간 스케줄링을 씀
-    (cd "$(dirname "$ELF")" && sudo nohup ./sign_detector.elf > "$APP_LOG" 2>&1 < /dev/null &)
+    # sudo: 실시간 스케줄링(SCHED_FIFO)을 씀
+    (cd "$(dirname "$ELF")" && sudo nohup "./$(basename "$ELF")" > "$APP_LOG" 2>&1 < /dev/null &)
 }
 
 finish() {   # 프로그램을 멈추고 can1 기록 출력 (HilTest가 프레임으로 읽음)
@@ -101,7 +101,7 @@ processing_rate() {   # 30초 실행 뒤 FPS 로그 출력 (SWR-21)
 }
 
 stall() {   # 인식을 4초 멈췄다가 재개 (SWR-31 · 32)
-    # /tmp/stall_infer가 있는 동안 ncnn_infer.cpp가 결과를 안 냄 (DeployToPi 빌드에만 있는 훅)
+    # /tmp/stall_infer가 있는 동안 추론이 결과를 안 냄 (pi_app HIL 빌드에만 있는 훅, src/detector.cpp)
     start_app
     sleep 5
     if ! grep -q 'HIL stall hook on' "$APP_LOG"; then

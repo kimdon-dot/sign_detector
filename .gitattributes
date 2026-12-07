@@ -34,3 +34,7 @@
 *.pdf binary
 *.png binary
 *.xlsx binary
+
+# Pi에서 그대로 실행 · 읽는 파일: Windows에서 체크아웃해도 LF 유지 (CRLF면 bash · test_logic이 실패)
+*.sh text eol=lf
+pi_app/tests/cases/** text eol=lf

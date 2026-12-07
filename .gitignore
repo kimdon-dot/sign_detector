@@ -19,6 +19,10 @@ cache/ncnn_linux/
 # 학습 데이터 수집용 프레임 저장 기능 (cache/frame_save/README.txt, 일반 빌드에는 안 넣음)
 cache/frame_save/
 
+# pi_app: gen_logic.m 작업 폴더, cmake 빌드 폴더 (generated/ · tests/cases/는 Git에 넣음)
+cache/pi_app_codegen/
+pi_app/build*/
+
 # Process Advisor 실행 결과 (리포트, 로그, JUnit)
 PA_Results/
 
@@ -45,6 +49,7 @@ slcov_output/
 slprj/
 sccprj/
 codegen/
+!pi_app/codegen/
 *_ert_rtw/
 *_grt_rtw/
 *.elf

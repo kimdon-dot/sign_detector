@@ -1,0 +1,4 @@
+pi_app/codegen/gen_logic.m로 생성. 직접 고치지 말 것
+MATLAB 26.2.0.3433840 (R2026b) Update 1
+unit_decide  version 1.26  saved 10-11-2026 19:33:14
+unit_can_sender  version 1.9  saved 10-11-2026 15:53:15

@@ -6,7 +6,7 @@ function s = ncnn_sim_paths(kind)
 % Linux  : cache/ncnn_linux/ncnn-20261020-ubuntu-2404 (+ OpenMP 런타임 libgomp)
 % 압축은 직접 받아 풂 (README 빠른 시작 2번). 폴더가 없으면 Simulink가 아래 경로가 없다고 알려 줌
 % 코드 생성도 모델을 컴파일하면서 이 경로를 검사하므로 PC용 NCNN이 있어야 함.
-% Pi 빌드는 이 경로를 쓰지 않음 (pi_postcodegen이 Pi의 /usr/local/lib/libncnn.a를 링크)
+% Pi는 이 경로를 쓰지 않음 (pi_app이 Pi의 /usr/local/lib/libncnn.a를 링크)
 arguments
     kind (1,1) string {mustBeMember(kind, ["include", "libs"])}
 end

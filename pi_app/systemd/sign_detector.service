@@ -1,0 +1,23 @@
+# Pi 부팅 시 sign_detector_app 자동 시작
+#   sudo cp systemd/sign_detector.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now sign_detector
+#   journalctl -u sign_detector -f        # 로그 (FPS, CAN 오류)
+[Unit]
+Description=sign_detector (camera -> YOLO26n NCNN -> CAN 0x100)
+After=network.target
+
+[Service]
+# can0을 500 kbit/s로 올림 (SWR-35). 이미 올라가 있으면 실패하지만 무시 (- 접두어), root로 실행 (+ 접두어)
+ExecStartPre=-+/usr/sbin/ip link set can0 up type can bitrate 500000 restart-ms 100
+ExecStart=/usr/local/bin/sign_detector_app
+Environment=NCNN_INFER_MODEL_DIR=/home/pi/sign_detector_project/best_ncnn_model
+User=pi
+SupplementaryGroups=video
+# CAN 스레드 SCHED_FIFO (SWR-04)
+AmbientCapabilities=CAP_SYS_NICE
+LimitRTPRIO=99
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

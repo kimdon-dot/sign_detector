@@ -23,8 +23,10 @@ function processmodel(pm)
     includeCodeInspection = false;
     includeGenerateRequirementsReport = false;
     includeIndexModelsTask = false;
-    % Pi 배포 + HIL 테스트 (tests/hil). Pi 전원 · can0↔can1 연결 필요, 약 7분
-    includeHilTasks = true;
+    % pi_app 로직 생성 (gen_logic + export_cases). MATLAB만 있으면 됨
+    includePiAppLogicTask = true;
+    % Pi 빌드 + HIL 테스트 (pi_app · tests/hil). Pi 전원 · can0↔can1 연결 필요, 약 8분
+    includeHilTasks = true && includePiAppLogicTask;
 
     %% Define Shared Path Variables
 
@@ -41,6 +43,10 @@ function processmodel(pm)
     % 테스트 케이스는 모델 이름으로 이어져서, 부모를 걸러도 worktree의 테스트 파일이 같이 잡힘 → 여기도 뺌
     findModelsWithTests = padv.builtin.query.FindModelsWithTestCases(Parent=findModels, ExcludePath=excludePath);
     findTestsForModel = padv.builtin.query.FindTestCasesForModel(Parent=findModels, ExcludePath=excludePath);
+    % Pi에 올라가는 생성 코드는 이 두 모델뿐 (pi_app/generated). 카메라 · 추론 · CAN 송신은 손으로 쓴 C++
+    % → 코드 생성 · Polyspace는 이 둘만
+    findLogicModels = padv.builtin.query.FindFileWithAddress(Name="LogicModelsQuery", Type="sl_model_file", ...
+        Path={fullfile('models','unit_decide.slx'), fullfile('models','unit_can_sender.slx')});
 
     %% Register Tasks
 
@@ -129,19 +135,19 @@ function processmodel(pm)
 
     %% Generate Code
     if includeGenerateCodeTask
-        codegenTask = pm.addTask(padv.builtin.task.GenerateCode(IterationQuery=findModels));
+        codegenTask = pm.addTask(padv.builtin.task.GenerateCode(IterationQuery=findLogicModels));
     end
 
     %% Check coding standards
     if includeGenerateCodeTask && includeAnalyzeModelCode
-        psbfTask = pm.addTask(padv.builtin.task.AnalyzeModelCode(IterationQuery=findModels, PredecessorTask=codegenTask));
+        psbfTask = pm.addTask(padv.builtin.task.AnalyzeModelCode(IterationQuery=findLogicModels, PredecessorTask=codegenTask));
         psbfTask.ResultDir = fullfile(defaultResultPath,'bug_finder');
         psbfTask.ReportPath = fullfile(defaultResultPath,'bug_finder');
     end
 
     %% Prove Code Quality
     if includeGenerateCodeTask && includeProveCodeQuality
-        pscpTask = pm.addTask(padv.builtin.task.AnalyzeModelCode(Name="ProveCodeQuality", IterationQuery=findModels, PredecessorTask=codegenTask));
+        pscpTask = pm.addTask(padv.builtin.task.AnalyzeModelCode(Name="ProveCodeQuality", IterationQuery=findLogicModels, PredecessorTask=codegenTask));
         pscpTask.Title = message('padv_spkg:builtin_text:PSCPDemoTaskTitle').getString();
         pscpTask.VerificationMode = "CodeProver";
         pscpTask.ResultDir = string(fullfile(defaultResultPath,'code_prover'));
@@ -155,16 +161,21 @@ function processmodel(pm)
 
     %% Inspect Code
     if includeGenerateCodeTask && includeCodeInspection
-        slciTask = pm.addTask(padv.builtin.task.RunCodeInspection(IterationQuery=findModels, PredecessorTask=codegenTask));
+        slciTask = pm.addTask(padv.builtin.task.RunCodeInspection(IterationQuery=findLogicModels, PredecessorTask=codegenTask));
         slciTask.ReportFolder = fullfile(defaultResultPath,'code_inspection');
     end
 
-    %% Deploy to Raspberry Pi → Run HIL tests
-    % 모델 · C++가 바뀌면 다시 배포, 배포나 HilTest.m이 바뀌면 HIL 다시 실행
+    %% Generate pi_app logic → Build pi_app on Pi → Run HIL tests
+    % 모델 · 데이터 사전 · 엑셀 케이스가 바뀌면 다시 생성, pi_app 소스가 바뀌면 다시 빌드,
+    % 빌드나 HilTest.m · hil.sh가 바뀌면 HIL 다시 실행
+    if includePiAppLogicTask
+        piLogicTask = pm.addTask(GeneratePiAppLogic());
+    end
     if includeHilTasks
-        deployTask = pm.addTask(DeployToPi());
+        piBuildTask = pm.addTask(BuildPiApp());
+        piBuildTask.addInputQueries(padv.builtin.query.GetOutputsOfDependentTask(Task=piLogicTask));
         hilTask = pm.addTask(RunHilTests());
-        hilTask.addInputQueries(padv.builtin.query.GetOutputsOfDependentTask(Task=deployTask));
+        hilTask.addInputQueries(padv.builtin.query.GetOutputsOfDependentTask(Task=piBuildTask));
     end
 
     %% Index Models
@@ -193,7 +204,8 @@ function processmodel(pm)
         mergeTestTask.dependsOn(milTask, "WhenStatus",{'Pass','Fail'});
     end
     if includeHilTasks
-        hilTask.dependsOn(deployTask);   % 배포가 성공해야 HIL 테스트
+        piBuildTask.dependsOn(piLogicTask);   % 생성이 성공해야 Pi 빌드
+        hilTask.dependsOn(piBuildTask);       % 빌드(test_logic 포함)가 성공해야 HIL 테스트
     end
 
     %% Set Task Run-Order
@@ -253,15 +265,19 @@ function processmodel(pm)
     if includeGenerateRequirementsReport && includeMergeTestResultsTask
         rqmtTask.runsAfter(mergeTestTask);
     end
-    % HIL은 맨 마지막: 정적 검사 · MIL 테스트 · 코드 생성 뒤에 Pi 배포
-    if includeHilTasks && includeGenerateCodeTask
-        deployTask.runsAfter(codegenTask);
+    % pi_app 로직 생성은 MIL 테스트 · 코드 생성 뒤에 (MIL로 확인한 모델에서 생성)
+    if includePiAppLogicTask && includeMergeTestResultsTask
+        piLogicTask.runsAfter(mergeTestTask);
     end
-    if includeHilTasks && includeMergeTestResultsTask
-        deployTask.runsAfter(mergeTestTask);
+    if includePiAppLogicTask && includeGenerateCodeTask
+        piLogicTask.runsAfter(codegenTask);
     end
+    % HIL은 맨 마지막: 정적 검사 · 코드 검사 뒤에 Pi 빌드
     if includeHilTasks && includeGenerateCodeTask && includeAnalyzeModelCode
-        deployTask.runsAfter(psbfTask);
+        piBuildTask.runsAfter(psbfTask);
+    end
+    if includeHilTasks && includeGenerateCodeTask && includeProveCodeQuality
+        piBuildTask.runsAfter(pscpTask);
     end
 
     % Simulink Test 애드온이 있으면 모델 테스트 프로세스 추가

@@ -3,8 +3,8 @@ classdef HilTest < matlab.unittest.TestCase
     %   runtests('HilTest', 'Tag', 'basic')   % Pi 설정을 안 바꾸는 테스트만
     %   runtests('HilTest')                    % 전부
     %
-    % 구성: sign_detector.elf → can0 ═══ 선 ═══ can1 → candump. 시각은 모두 Pi 시계.
-    % 배포는 DeployToPi가 먼저 해 둔다고 가정
+    % 구성: sign_detector_app (pi_app HIL 빌드) → can0 ═══ 선 ═══ can1 → candump. 시각은 모두 Pi 시계.
+    % Pi 빌드는 BuildPiApp(또는 Pi에서 pi_app/build.sh)이 먼저 해 둔다고 가정
     %
     % Pi에서 할 일(시나리오)은 hil.sh에 있고, 여기서는 판정만 함
     %   1. 시작할 때 hil.sh를 Pi의 ~/sign_detector_project/에 올림
@@ -15,7 +15,7 @@ classdef HilTest < matlab.unittest.TestCase
         function preparePi(testCase)
             uploadScript();
             [ev, out] = runPi("prepare");   % 정리, can0 · can1 올리기, 실행 파일 · 모델 폴더 확인
-            testCase.assertEqual(ev.elf,   1, ['.elf가 없음 (DeployToPi 먼저). ' out]);
+            testCase.assertEqual(ev.elf,   1, ['실행 파일이 없음 (BuildPiApp 먼저). ' out]);
             testCase.assertEqual(ev.model, 1, '모델 폴더가 없음');
             testCase.assertEqual(ev.can0,  1, 'can0이 UP이 아님 (CAN HAT 확인)');
             testCase.assertEqual(ev.can1,  1, 'can1이 UP이 아님 (CAN HAT 확인)');
@@ -67,8 +67,8 @@ classdef HilTest < matlab.unittest.TestCase
             % SWR-32: 인식이 1초 멈추면 송신 중지, 다시 인식하면 재개
             % SWR-31: 안 보낸 동안 alive는 그대로 → 재개 후 1만 증가
             [ev, out] = runPi("stall");   % 20초
-            % 정지 훅은 DeployToPi로 배포한 빌드에만 있음 (-DNCNN_INFER_HIL)
-            testCase.assertEqual(ev.hook, 1, '인식 정지 훅이 없는 빌드 (DeployToPi로 다시 배포)');
+            % 정지 훅은 pi_app HIL 빌드에만 있음 (-DSIGN_DETECTOR_HIL, build-hil/)
+            testCase.assertEqual(ev.hook, 1, '인식 정지 훅이 없는 빌드 (build-hil/ 실행 파일인지 확인)');
             f = readFrames(out, "stall");
 
             iLast  = find(f.t < ev.stallEnd, 1, 'last');   % 멈추기 전 마지막 프레임
@@ -141,7 +141,14 @@ function [ev, out] = runPi(scenario)
     % Pi에서 hil.sh의 시나리오 하나 실행
     %   ev  : "@이름 값" 줄 → ev.이름 (숫자)
     %   out : 출력 전체 (can1 기록, FPS 로그 등)
-    out = piCommand("ssh", "pi ""bash sign_detector_project/hil.sh " + scenario + """");
+    % 실행 파일은 hil.sh 기본값 ~/sign_detector_app/build-hil/sign_detector_app (BuildPiApp가 빌드)
+    % PC 환경 변수 SIGN_DETECTOR_ELF가 있으면 Pi에서 그 실행 파일로 시험
+    elf = string(getenv('SIGN_DETECTOR_ELF'));
+    prefix = "";
+    if strlength(elf) > 0
+        prefix = "SIGN_DETECTOR_ELF=" + elf + " ";
+    end
+    out = piCommand("ssh", "pi """ + prefix + "bash sign_detector_project/hil.sh " + scenario + """");
     ev = struct();
     for t = regexp(out, '^@(\w+) (\S+)', 'tokens', 'lineanchors')
         ev.(t{1}{1}) = str2double(t{1}{2});
