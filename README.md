@@ -50,7 +50,7 @@ flowchart LR
 
 | 모델 | 하는 일 | 요구사항 |
 |---|---|---|
-| `unit_recognize` | 영상 1프레임 → 표지판 클래스. NCNN C++ 추론(`pi/ncnn/ncnn_infer.cpp`, `coder.ceval`) + 후처리(신뢰도 0.5, 최고 1개, 화면 끝에 닿은 박스는 버림) | SWR-01, 21 |
+| `unit_recognize` | 영상 1프레임 → 표지판 클래스. NCNN C++ 추론(`Infer` variant: PC 시뮬레이션 `ncnn_infer.cpp`, Pi 코드 생성 `ncnn_infer_pi.cpp`, `coder.ceval`) + 후처리(신뢰도 0.5, 최고 1개, 화면 끝에 닿은 박스는 버림) | SWR-01, 21 |
 | `unit_decide` | 최근 5프레임 중 같은 표지판이 3개 이상이면 확정하고, 다음 확정까지 유지 | SWR-02, 03, 22 |
 | `unit_can_sender` | CAN 메시지 구성, alive counter, 인식 정지 · 시작 대기 · CAN 고장 처리 | SWR-04, 11, 31~34 |
 | `sign_detector` | 최상위 모델. 위 세 모델을 참조하고 카메라 · 시계 · 태스크 주기를 연결 | 전체 |
@@ -61,9 +61,9 @@ flowchart LR
 - **코어 분리**: 추론은 코어 1~3, CAN 송신은 코어 0.
 - **태스크 간 전달**: 추론 스텝이 끝날 때마다 최신 값 4개(제한속도 · 확정 여부 · 준비 · 마지막 결과 시각)를 한 묶음으로 보호 버퍼에 넘기고, CAN 태스크는 그 버퍼만 읽습니다. 추론이 주기(0.05 s)를 넘겨도 값이 밀리지 않습니다 (Rate Transition, 결정적 전달 끔).
 - **결과가 있는 프레임만 확정에 사용**: `unit_decide`는 추론이 성공한 프레임(`ok = 1`)에서만 실행됩니다 (`Decide_if_ok`). 결과가 1초 이상 끊기면 기록을 비우고 다시 셉니다 (SWR-02).
-- **카메라 정지 감지**: Pi 카메라 블록은 새 프레임이 없으면 직전 프레임을 그대로 돌려주므로, 완전히 같은 영상이 3번 이어지면 결과 없음으로 처리합니다 (`ncnn_infer.cpp`, Pi 빌드에서만: `-DNCNN_INFER_PI`). 1초 이어지면 인식 정지가 됩니다 (SWR-32).
-- **시뮬레이션 / Pi 자동 전환**: Camera와 CAN Tx는 Variant Subsystem이라, 시뮬레이션에서는 포트 · 신호를, 코드 생성에서는 Pi 블록을 씁니다.
-- **모델 미리 읽기**: 초기화 때 `ncnn_infer_preload()`가 NCNN 모델을 읽어 둬서 첫 추론이 송신 주기를 밀지 않습니다.
+- **카메라 정지 감지**: Pi 카메라 블록은 새 프레임이 없으면 직전 프레임을 그대로 돌려주므로, 완전히 같은 영상이 3번 이어지면 결과 없음으로 처리합니다 (`ncnn_infer_pi.cpp`, `Infer/Pi NCNN` 코드 생성 variant에서만). 1초 이어지면 인식 정지가 됩니다 (SWR-32).
+- **시뮬레이션 / Pi 자동 전환**: Camera, CAN Tx, 추론(`unit_recognize/Subsystem/Infer`)은 Variant Subsystem(`(sim)` / `(codegen)`)이라, 시뮬레이션에서는 포트 · 신호와 PC용 NCNN(`Sim` → `ncnn_infer`)을, 코드 생성에서는 Pi 블록과 Pi용 추론(`Pi NCNN` → `ncnn_infer_pi`)을 씁니다.
+- **모델 미리 읽기**: 초기화 때 `ncnn_infer_pi_preload()`가 NCNN 모델을 읽어 둬서 첫 추론이 송신 주기를 밀지 않습니다.
 
 ### CAN 메시지 (can0, 500 kbit/s, ID `0x100`, 4 byte)
 
@@ -125,9 +125,10 @@ sign_detector/
 ├── models/                      Simulink 모델 4개 + 데이터 사전(.sldd), 구현 링크(~mdl.slmx)
 ├── checks/model_standards.json  Model Advisor 검사 목록
 ├── pi/
-│   ├── ncnn/ncnn_infer.cpp/.h     NCNN 추론 (Pi · PC 시뮬레이션 공통), HIL 측정용 로그 · 훅
+│   ├── ncnn/ncnn_infer.cpp/.h     NCNN 추론 (모델 읽기 · 전처리 · 추론). PC 시뮬레이션은 Infer/Sim이 바로 부름
+│   ├── ncnn/ncnn_infer_pi.cpp/.h  Pi 코드 생성용 (Infer/Pi NCNN이 부름): ncnn_infer + 코어 지정, 카메라 정지 감지, FPS 로그, HIL 훅
 │   ├── ncnn/ncnn_sim_paths.m      PC용 NCNN 경로 (Windows / Linux, unit_recognize 사용자 지정 코드에서 부름)
-│   ├── pi_postcodegen.m           코드 생성 후 Pi 빌드 정보 수정 (NCNN 링크, C++20, -DNCNN_INFER_PI)
+│   ├── pi_postcodegen.m           코드 생성 후 Pi 빌드 정보 수정 (ncnn_infer · ncnn_infer_pi 소스, NCNN 링크, C++20)
 │   └── libcamera_compat.h         Pi 카메라 블록과 libcamera 0.7 호환
 ├── tests/
 │   ├── <모델>.xlsx                테스트 케이스 정의 (시트 1개 = 테스트 1개, 시각별 입력 · 기대값)
@@ -201,7 +202,7 @@ sign_detector/
 - 실행 파일은 Pi의 `~/MATLAB_ws` 아래에서 가장 최근에 빌드된 `sign_detector.elf`를 씁니다(= `DeployToPi`가 방금 배포한 것).
 
 - 시각은 모두 Pi 시계로 잽니다(`candump -t a`, `date +%s.%N`). 네트워크 지연이 섞이지 않습니다.
-- 처리 속도와 인식 정지는 `ncnn_infer.cpp`의 Pi 빌드 전용 기능을 씁니다: 5초마다 FPS 로그, `/tmp/stall_infer`가 있는 동안 결과 안 냄.
+- 처리 속도와 인식 정지는 `ncnn_infer_pi.cpp`(Pi 빌드 전용)의 기능을 씁니다: 5초마다 FPS 로그, `/tmp/stall_infer`가 있는 동안 결과 안 냄.
 - 인식 정지 기능은 `DeployToPi`로 배포한 빌드(`-DNCNN_INFER_HIL`)에만 들어갑니다. Simulink에서 직접 빌드한 실행 파일에는 없어서 `stallStopsSending`이 실패합니다.
 
 ### 요구사항별 검증
@@ -213,7 +214,7 @@ sign_detector/
 | SWR-03 | `unit_decide/Fcn` | 2 | – |
 | SWR-04 | `sign_detector/Rate Transition`, `unit_can_sender/Fcn`, `CAN Tx/Pi CAN` | 5 | `normalOperation`, `periodUnderCpuLoad` |
 | SWR-11 | `unit_can_sender/Fcn`, `CAN Tx/Pi CAN` | 4 | `normalOperation` |
-| SWR-21 | `unit_recognize/Subsystem/Infer`, `ncnn_infer.cpp` ※ | – | `processingRate` |
+| SWR-21 | `unit_recognize/Subsystem/Infer`, `ncnn_infer.cpp`, `ncnn_infer_pi.cpp` ※ | – | `processingRate` |
 | SWR-22 | `sign_detector/Rate Transition`, `unit_decide/Fcn` | 7 | – (미측정) |
 | SWR-31 | `unit_can_sender/Fcn` | 4 | `normalOperation`, `canFailureKeepsRunning`, `stallStopsSending` |
 | SWR-32 | `sign_detector/Infer_status`, `unit_can_sender/Fcn` | 1 | `stallStopsSending` |
@@ -227,7 +228,7 @@ sign_detector/
 
 | 증상 | 원인 | 조치 | 결과 |
 |---|---|---|---|
-| 시작 직후 CAN 간격 150~366 ms | 첫 추론 안에서 NCNN 모델 파일을 읽느라 태스크가 밀림 | 모델 초기화에서 미리 읽기(`ncnn_infer_preload`) | 시작 직후도 100 ms |
+| 시작 직후 CAN 간격 150~366 ms | 첫 추론 안에서 NCNN 모델 파일을 읽느라 태스크가 밀림 | 모델 초기화에서 미리 읽기(`ncnn_infer_pi_preload`) | 시작 직후도 100 ms |
 | CAN 평균 간격 105 ms | 기본 스텝이 추론 주기(0.05 s)라 추론이 넘치면 CAN도 밀림 | 기본 스텝 0.025 s, CAN을 독립 하위 주기 태스크로 | 평균 100.0 ms |
 | CAN 고장 후 재개 동작이 요구사항과 다름 | 요구사항은 "재시작까지 정지", 실제 Pi CAN 블록은 can0 복구 시 자동 재개 | 실측에 맞춰 SWR-33 수정 (근거를 Rationale에 기록) | 0.15 s 뒤 재개 |
 | C++만 고친 뒤 배포해도 Pi에 예전 코드 | Simulink 증분 빌드가 외부 C++ 변경을 알아채지 못함 | `DeployToPi`가 참조 모델까지 강제 재빌드 | – |

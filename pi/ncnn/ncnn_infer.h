@@ -1,4 +1,6 @@
-/* ncnn_infer: YOLO26n을 NCNN으로 추론. unit_recognize의 Infer/NCNN Infer 블록이 coder.ceval로 부름 (PC · Pi 공통) */
+/* ncnn_infer: YOLO26n을 NCNN으로 추론 (모델 읽기 · 전처리 · 추론만, PC · Pi 공통)
+ * PC 시뮬레이션: unit_recognize의 Infer/Sim 블록이 coder.ceval로 ncnn_infer를 부름 (Simulation Target 사용자 지정 코드)
+ * Pi 생성 코드: Infer/Pi NCNN 블록이 ncnn_infer_pi를 부르고, ncnn_infer_pi가 이 함수들을 씀 (ncnn_infer_pi.h) */
 #ifndef NCNN_INFER_H
 #define NCNN_INFER_H
 
@@ -8,14 +10,13 @@ extern "C" {
 
 /* rgb: 480x640x3 uint8 (MATLAB 열 우선, RGB)
  * y:   1x8x6300 single. 행 1~4: 박스 중심 x, y, 너비, 높이 [픽셀], 행 5~8: speed_30/60/90/120 점수
- * 반환: 0 성공, -1 모델 로드 실패, -2 추론 실패, -3 출력 크기 다름, -4 인식 정지 시험 중 (NCNN_INFER_HIL 빌드에서만),
- *       -5 카메라에서 새 영상이 안 옴 (Pi에서만). 실패하면 y는 0 */
+ * 반환: 0 성공, -1 모델 로드 실패, -2 추론 실패, -3 출력 크기 다름. 실패하면 y는 0
+ * 모델을 아직 안 읽었으면 첫 호출에서 기본 스레드 수로 읽음 */
 int ncnn_infer(const unsigned char *rgb, float *y);
 
-/* 모델 파일만 미리 읽음. 반환: 0 성공, -1 로드 실패
- * Pi: sign_detector의 Custom Code > Initialize function에서 부름 (첫 추론이 송신 주기를 밀지 않게).
- * 부르지 않으면 ncnn_infer가 첫 호출에서 읽음 (PC 시뮬레이션) */
-int ncnn_infer_preload(void);
+/* 모델 파일만 읽음. threads: NCNN 스레드 수 (0이면 NCNN 기본값). 이미 읽었으면 아무것도 안 함
+ * 반환: 0 성공, -1 로드 실패 */
+int ncnn_infer_load(int threads);
 
 #ifdef __cplusplus
 }
