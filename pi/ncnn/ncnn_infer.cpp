@@ -23,34 +23,37 @@ static const int W = 640;
 static const int ROWS = 8;
 static const int ANCHORS = 6300; /* 80x60 + 40x30 + 20x15 */
 
-static ncnn::Net *g_net = nullptr;
-static int g_state = 0; /* 모델 파일: 0 읽기 전, 1 읽음, -1 읽기 실패 */
+/* 처음 호출할 때 생성 (C++11부터 스레드 안전). 전역 초기화 순서 문제 없음, 종료 시 자동 해제 */
+static ncnn::Net &net()
+{
+    static ncnn::Net n;
+    return n;
+}
+static int g_rc = 1; /* 모델 파일: 1 읽기 전, 0 읽음, -1 읽기 실패 (ncnn_infer_load 반환값과 같음) */
 
-/* 모델 파일 읽기. 어느 스레드에서 불러도 됨 (코어 지정 · OpenMP 스레드 생성 없음) */
+/* 모델 파일 읽기. 반환: 0 성공, -1 실패. 어느 스레드에서 불러도 됨 (코어 지정 · OpenMP 스레드 생성 없음) */
 static int load_files(int threads)
 {
     const char *env = getenv("NCNN_INFER_MODEL_DIR");
     const std::string dir = (env && env[0]) ? env : NCNN_INFER_MODEL_DIR;
-    g_net = new ncnn::Net();
-    g_net->opt.use_vulkan_compute = false;
-    g_net->opt.num_threads = (threads > 0) ? threads : ncnn::get_physical_big_cpu_count();
-    if (g_net->load_param((dir + "/model.ncnn.param").c_str()) != 0 ||
-        g_net->load_model((dir + "/model.ncnn.bin").c_str()) != 0) {
+    net().opt.use_vulkan_compute = false;
+    net().opt.num_threads = (threads > 0) ? threads : ncnn::get_physical_big_cpu_count();
+    if (net().load_param((dir + "/model.ncnn.param").c_str()) != 0 ||
+        net().load_model((dir + "/model.ncnn.bin").c_str()) != 0) {
         (void)fprintf(stderr, "[ncnn_infer] model load failed: %s\n", dir.c_str());
-        (void)fflush(stderr);
         return -1;
     }
-    (void)printf("[ncnn_infer] model %s, %d threads\n", dir.c_str(), g_net->opt.num_threads);
+    (void)printf("[ncnn_infer] model %s, %d threads\n", dir.c_str(), net().opt.num_threads);
     (void)fflush(stdout);
-    return 1;
+    return 0;
 }
 
 int ncnn_infer_load(int threads)
 {
-    if (g_state == 0) {
-        g_state = load_files(threads);
+    if (g_rc > 0) {
+        g_rc = load_files(threads);
     }
-    return (g_state > 0) ? 0 : -1;
+    return g_rc;
 }
 
 int ncnn_infer(const unsigned char *rgb, float *y)
@@ -73,7 +76,7 @@ int ncnn_infer(const unsigned char *rgb, float *y)
         }
     }
 
-    ncnn::Extractor ex = g_net->create_extractor();
+    ncnn::Extractor ex = net().create_extractor();
     ex.input("in0", in);
     ncnn::Mat out;
     if (ex.extract("out0", out) != 0) {
@@ -83,8 +86,7 @@ int ncnn_infer(const unsigned char *rgb, float *y)
         static int warned = 0;
         if (!warned) {
             (void)fprintf(stderr, "[ncnn_infer] unexpected output %dx%dx%d (want w=%d h=%d)\n", out.w, out.h, out.c, ANCHORS, ROWS);
-            (void)fflush(stderr);
-            warned = 1;
+            warned = 1; //warn once
         }
         return -3;
     }
