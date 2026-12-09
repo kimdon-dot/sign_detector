@@ -40,7 +40,7 @@ classdef HilTest < matlab.unittest.TestCase
         function periodUnderCpuLoad(testCase)
             % SWR-04: CPU 4코어를 다 써도 0.1초 주기 유지
             [ev, out] = runPi("cpu_load");   % 60초
-            f = readFrames(out, "load");
+            f = readFrames(out, "cpu_load");
 
             testCase.verifyEqual(ev.yesCount, 4, 'CPU 부하(yes 4개)가 시작되지 않음');
             inLoad = f.t >= ev.loadStart & f.t <= ev.loadEnd;
@@ -99,7 +99,7 @@ classdef HilTest < matlab.unittest.TestCase
         function noModelStopsAfterBootTimeout(testCase)
             % SWR-34: 모델 파일을 못 읽으면 상태 0으로 보내다가 10초 뒤 멈춤
             [ev, out] = runPi("no_model");   % 15초, 끝나면 모델 폴더를 되돌림
-            f = readFrames(out, "nomodel");
+            f = readFrames(out, "no_model");
 
             testCase.assertNotEmpty(f.t, '모델이 없어도 처음에는 송신해야 함');
             testCase.verifyTrue(all(f.status == 0), '모델이 없으면 상태는 0이어야 함');
@@ -113,7 +113,7 @@ classdef HilTest < matlab.unittest.TestCase
             % SWR-33: can0이 내려가도 프로그램은 계속 돌고, 다시 올라오면 0.5초 안에 재개
             % SWR-31: 못 보낸 동안에도 alive는 증가 → 재개 후 alive가 건너뜀
             [ev, out] = runPi("can_failure");   % 20초, 끝나면 can0을 되살림
-            f = readFrames(out, "canfail");
+            f = readFrames(out, "can_failure");
 
             testCase.verifyEqual(ev.appAlive, 1, 'can0 down 중 프로그램이 죽음 (SWR-33)');
             testCase.verifyEqual(sum(f.t > ev.canDown + 0.2 & f.t < ev.canUp), 0, 'can0 down 동안 송신이 없어야 함');
