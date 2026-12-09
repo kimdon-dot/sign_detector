@@ -13,7 +13,7 @@ classdef HilTest < matlab.unittest.TestCase
 
     methods (TestClassSetup)
         function preparePi(testCase)
-            uploadScript();
+            uploadScript(); % hil.sh 전송
             [ev, out] = runPi("prepare");   % 정리, can0 · can1 올리기, 실행 파일 · 모델 폴더 확인
             testCase.assertEqual(ev.elf,   1, ['.elf가 없음 (DeployToPi 먼저). ' out]);
             testCase.assertEqual(ev.model, 1, '모델 폴더가 없음');
@@ -121,9 +121,12 @@ classdef HilTest < matlab.unittest.TestCase
             testCase.assertNotEmpty(iFirst, 'can0 up 후 송신이 재개되지 않음 (SWR-33)');
             testCase.verifyLessThan(f.t(iFirst) - ev.canUp, 0.5, 'can0 up 후 0.5초 안에 재개되어야 함 (SWR-33)');
             testCase.verifyGreaterThan(sum(f.t > ev.canUp), 50, '재개 후 계속 송신해야 함');
+            % 끊기기 전 마지막 프레임 ~ 재개 후 첫 프레임 사이에 있었어야 할 주기 수만큼 alive가 건너뛰어야 함
+            % (mark 시각이 아니라 실제 수신 시각 기준. 한 주기라도 빠지면 실패)
             skipped = mod(f.alive(iFirst) - f.alive(iFirst - 1), 256) - 1;
-            downCycles = (ev.canUp - ev.canDown) / 0.1;
-            testCase.verifyGreaterThan(skipped, 0.8 * downCycles, '못 보낸 동안 alive가 늘어야 함 (SWR-31)');
+            gapCycles = round((f.t(iFirst) - f.t(iFirst - 1)) / 0.1);
+            testCase.verifyEqual(skipped, gapCycles - 1, ...
+                '끊긴 동안에도 0.1초마다 alive가 1씩 늘어야 함 (SWR-31)');
         end
     end
 end
