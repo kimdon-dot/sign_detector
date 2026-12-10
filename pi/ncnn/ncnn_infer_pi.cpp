@@ -2,7 +2,6 @@
 #include "ncnn_infer_pi.h"
 #include "ncnn_infer.h"
 
-#include <sched.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -74,23 +73,17 @@ int ncnn_infer_pi_preload(void)
     return rc;
 }
 
-/* 추론 스레드에서 첫 호출 때 한 번: 이 스레드를 코어 1~끝으로 옮김
- * Simulink 시작 코드가 프로세스를 코어 0에 고정하므로, OpenMP 스레드가 생기기 전에 이 스레드를 옮김
- * (이후 OpenMP 스레드가 물려받음). 다른 Simulink 스레드는 코어 0에 남음.
- * ncnn_infer_pi_preload(주 스레드)에서 옮기면 안 됨: 그 뒤 생기는 모든 스레드가 물려받음 */
+/* 추론 스레드에서 첫 호출 때 한 번: 이 스레드와 NCNN의 OpenMP 스레드를 코어 1~끝으로 옮김
+ * Simulink 시작 코드가 Simulink 스레드를 코어 0에 고정함. set_cpu_thread_affinity는 OpenMP 병렬 영역에서
+ * 스레드마다 자기 코어를 지정하므로 이 스레드(OpenMP 주 스레드)도 함께 옮겨짐. 다른 Simulink 스레드는 코어 0에 남음.
+ * ncnn_infer_pi_preload(주 스레드)에서 부르면 안 됨: 주 스레드가 옮겨져 그 뒤 생기는 모든 스레드가 물려받음 */
 static void pin_infer_thread(void)
 {
     long first, ncpu;
     cpu_range(&first, &ncpu);
-    cpu_set_t cpus;
-    CPU_ZERO(&cpus);
     ncnn::CpuSet mask;
     for (long i = first; i < ncpu; i++) {
-        CPU_SET(i, &cpus);
         mask.enable((int)i);
-    }
-    if (sched_setaffinity(0, sizeof(cpus), &cpus) != 0) {
-        perror("[ncnn_infer] sched_setaffinity");
     }
     /* set_cpu_powersave(0)은 모든 코어로 되돌리므로 쓰지 않고, 코어를 직접 지정 */
     if (ncnn::set_cpu_thread_affinity(mask) != 0) {
