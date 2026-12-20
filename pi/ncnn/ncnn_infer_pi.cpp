@@ -2,6 +2,7 @@
 #include "ncnn_infer_pi.h"
 #include "ncnn_infer.h"
 
+#include <sched.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -14,8 +15,10 @@
 static const int H = 480;
 static const int W = 640;
 
-/* NCNN이 쓰는 첫 코어. 코어 0은 기본 주기 · CAN 송신 스레드용
- * (추론 주기가 CAN보다 우선순위가 높아 같은 코어면 CAN 송신이 밀림, SWR-04) */
+/* NCNN이 쓰는 첫 코어. 코어 0 ~ 이 값-1은 기본 주기 · CAN 송신 스레드용
+ * (추론 주기가 CAN보다 우선순위가 높아 같은 코어면 CAN 송신이 밀림, SWR-04)
+ * 추론과 CAN이 다른 코어에서 동시에 돌므로 모델은 동시 실행(ConcurrentTasks)으로 빌드함:
+ * Rate Transition이 동시 실행에 안전한 3중 버퍼 코드로 생성됨 */
 #ifndef NCNN_INFER_FIRST_CPU
 #define NCNN_INFER_FIRST_CPU 1
 #endif
@@ -60,10 +63,30 @@ static void cpu_range(long *first, long *ncpu)
     *first = (*ncpu > NCNN_INFER_FIRST_CPU) ? NCNN_INFER_FIRST_CPU : 0;
 }
 
+/* 주 스레드를 NCNN이 안 쓰는 코어(0 ~ first-1)에 고정. 그 뒤 myRTOSInit이 만드는 기본 주기 · 추론 · CAN 스레드가
+ * 이를 물려받음 (추론 스레드는 첫 추론 때 pin_infer_thread가 다시 옮김)
+ * 모델이 동시 실행(ConcurrentTasks)이라 Simulink 시작 코드가 코어 0 고정을 안 하므로 여기서 대신 함.
+ * 카메라 초기화 뒤에 불리므로 이미 생긴 libcamera 스레드는 그대로 */
+static void pin_main_thread(long first)
+{
+    if (first == 0) {
+        return;   /* 코어가 하나뿐: 나눌 것 없음 */
+    }
+    cpu_set_t cpus;
+    CPU_ZERO(&cpus);
+    for (long i = 0; i < first; i++) {
+        CPU_SET(i, &cpus);
+    }
+    if (sched_setaffinity(0, sizeof(cpus), &cpus) != 0) {
+        perror("[ncnn_infer] sched_setaffinity");
+    }
+}
+
 int ncnn_infer_pi_preload(void)
 {
     long first, ncpu;
     cpu_range(&first, &ncpu);
+    pin_main_thread(first);
     const int rc = ncnn_infer_load((int)(ncpu - first));
     (void)printf("[ncnn_infer] NCNN on cpu %ld-%ld (of %ld)\n", first, ncpu - 1, ncpu);
 #ifdef NCNN_INFER_HIL
@@ -74,7 +97,7 @@ int ncnn_infer_pi_preload(void)
 }
 
 /* 추론 스레드에서 첫 호출 때 한 번: 이 스레드와 NCNN의 OpenMP 스레드를 코어 1~끝으로 옮김
- * Simulink 시작 코드가 Simulink 스레드를 코어 0에 고정함. set_cpu_thread_affinity는 OpenMP 병렬 영역에서
+ * Simulink 스레드는 pin_main_thread 덕에 코어 0에서 시작함. set_cpu_thread_affinity는 OpenMP 병렬 영역에서
  * 스레드마다 자기 코어를 지정하므로 이 스레드(OpenMP 주 스레드)도 함께 옮겨짐. 다른 Simulink 스레드는 코어 0에 남음.
  * ncnn_infer_pi_preload(주 스레드)에서 부르면 안 됨: 주 스레드가 옮겨져 그 뒤 생기는 모든 스레드가 물려받음 */
 static void pin_infer_thread(void)
