@@ -1,6 +1,6 @@
 /* ncnn_infer: YOLO26n을 NCNN으로 추론 (ncnn_infer.h 참고)
  * 모델: Ultralytics NCNN 내보내기 (480x640, 입력 in0, 출력 out0 = 8 x 6300). 전처리: RGB 0~1, letterbox 없음
- * Pi 전용 기능 (코어 지정, 카메라 정지 감지, 처리 속도 로그, HIL 훅)은 여기 없음: ncnn_infer_pi.cpp */
+ * Pi 전용 기능 (코어 지정, 카메라 정지 감지, 처리 속도 로그, 인식 정지 시험 훅)은 여기 없음: ncnn_infer_pi.cpp */
 #include "ncnn_infer.h"
 
 #include <stdio.h>

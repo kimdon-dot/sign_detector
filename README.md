@@ -5,15 +5,15 @@
 ![MATLAB](https://img.shields.io/badge/MATLAB%20%2F%20Simulink-R2026b-orange)
 ![Target](https://img.shields.io/badge/Target-Raspberry%20Pi-c51a4a)
 ![Model](https://img.shields.io/badge/Detector-YOLO26n%20(NCNN)-blue)
-![Tests](https://img.shields.io/badge/Tests-MIL%2039%20%2B%20HIL%207-brightgreen)
+![Tests](https://img.shields.io/badge/Tests-MIL%2039%20%2B%20On--target%207-brightgreen)
 
 - 30 / 60 / 90 / 120 km/h 표지판을 YOLO26n(NCNN)으로 인식하고, 최근 5프레임 다수결로 확정합니다.
 - 확정된 제한속도를 **0.1초마다** CAN(ID `0x100`)으로 보냅니다. 인식이 느려지거나 CAN이 고장 나도 주기는 지켜집니다.
-- 요구사항 → 모델 설계 → MIL 테스트 → CI(Process Advisor) → 코드 생성 → Pi 배포 → HIL 테스트를 **MATLAB/Simulink 한 도구 체인**으로 진행했습니다.
+- 요구사항 → 모델 설계 → MIL 테스트 → CI(Process Advisor) → 코드 생성 → Pi 배포 → 타깃 보드 테스트를 **MATLAB/Simulink 한 도구 체인**으로 진행했습니다.
 
-## HIL 결과 요약
+## 타깃 보드 테스트 결과 요약
 
-Raspberry Pi에서 실제로 실행하고 CAN 송신을 기록해 측정한 값입니다 (2026-11-10).
+Raspberry Pi에 배포한 프로그램을 실제로 실행하고 CAN 송신을 기록해 측정한 값입니다 (2026-11-10).
 
 | 항목 | 요구사항 | 실측 |
 |---|---|---|
@@ -58,14 +58,14 @@ flowchart LR
 ### 설계 포인트
 
 - **두 개의 주기 태스크**: 기본 스텝 0.025 s, 추론 0.05 s, CAN 0.1 s. 추론이 늦어져도 CAN 주기는 밀리지 않습니다 (SWR-04).
-- **코어 분리**: 추론은 코어 1~3, CAN 송신은 코어 0. Simulink Linux 시작 코드(`linuxinitialize.c`)가 동시 실행을 끈 모델의 모든 스레드를 코어 0에 고정하므로, `ncnn_infer_pi.cpp`가 첫 추론 때 추론 스레드만 코어 1~3으로 옮깁니다 (OpenMP 스레드는 이를 물려받음). 코어 분리를 끄고 같은 조건(평상시 60 s + CPU 4코어 부하 60 s)으로 측정한 비교 (2026-12-09, 각 1회):
+- **코어 분리**: 추론은 코어 1~3, CAN 송신은 코어 0. 모델이 동시 실행(`ConcurrentTasks` on)이라 Simulink Linux 시작 코드(`linuxinitialize.cpp`)는 스레드를 한 코어에 고정하지 않으므로, `ncnn_infer_pi_preload()`(초기화, 태스크 스레드가 생기기 전)가 주 스레드를 코어 0에 고정해 기본 주기 · 추론 · CAN 스레드가 코어 0에서 시작하게 하고, 첫 추론 때 `ncnn::set_cpu_thread_affinity`가 추론 스레드와 OpenMP 스레드만 코어 1~3으로 옮깁니다. 코어 분리를 끄고 같은 조건(평상시 60 s + CPU 4코어 부하 60 s)으로 측정한 비교 (2026-12-09, 각 1회):
 
   | | 코어 분리 끔 (모두 코어 0) | 코어 분리 켬 |
   |---|---|---|
   | CAN 송신 | **120 s 동안 0개**: 추론(87 ms)이 주기(50 ms)를 넘겨 코어 0을 계속 차지하고, 우선순위가 낮은 CAN 태스크는 실행되지 못함 | 1191개, 평균 100.0 ms (94.4~105.6 ms), ±10 ms 밖 0 |
   | 처리 속도 (평상시) | 11.4 FPS, 추론 86.6 ms | 19.0 FPS, 추론 51.8 ms |
   | 처리 속도 (부하 중) | 11.4 FPS | 17.5 FPS (발열로 18.8 → 16.5, 83 °C에서 온도 제한) |
-- **태스크 간 전달**: 추론 스텝이 끝날 때마다 최신 값 4개(제한속도 · 확정 여부 · 준비 · 마지막 결과 시각)를 한 묶음으로 보호 버퍼에 넘기고, CAN 태스크는 그 버퍼만 읽습니다. 추론이 주기(0.05 s)를 넘겨도 값이 밀리지 않습니다 (Rate Transition, 결정적 전달 끔).
+- **태스크 간 전달**: 추론 스텝이 끝날 때마다 최신 값 4개(제한속도 · 확정 여부 · 준비 · 마지막 결과 시각)를 한 묶음으로 보호 버퍼에 넘기고, CAN 태스크는 그 버퍼만 읽습니다. 추론이 주기(0.05 s)를 넘겨도 값이 밀리지 않습니다 (Rate Transition, 결정적 전달 끔). 두 태스크가 다른 코어에서 동시에 돌므로 동시 실행으로 코드를 생성해, Rate Transition이 버퍼 3개 + `std::atomic` 교환으로 쓰는 중인 버퍼를 읽지 않게 합니다 (동시 실행을 끄면 버퍼 1개 + 플래그로, 한 코어에서만 안전함).
 - **결과가 있는 프레임만 확정에 사용**: `unit_decide`는 추론이 성공한 프레임(`ok = 1`)에서만 실행됩니다 (`Decide_if_ok`). 결과가 1초 이상 끊기면 기록을 비우고 다시 셉니다 (SWR-02).
 - **카메라 정지 감지**: Pi 카메라 블록은 새 프레임이 없으면 직전 프레임을 그대로 돌려주므로, 완전히 같은 영상이 3번 이어지면 결과 없음으로 처리합니다 (`ncnn_infer_pi.cpp`, `Infer/Pi NCNN` 코드 생성 variant에서만). 1초 이어지면 인식 정지가 됩니다 (SWR-32).
 - **시뮬레이션 / Pi 자동 전환**: Camera, CAN Tx, 추론(`unit_recognize/Subsystem/Infer`)은 Variant Subsystem(`(sim)` / `(codegen)`)이라, 시뮬레이션에서는 포트 · 신호와 PC용 NCNN(`Sim` → `ncnn_infer`)을, 코드 생성에서는 Pi 블록과 Pi용 추론(`Pi NCNN` → `ncnn_infer_pi`)을 씁니다.
@@ -132,7 +132,7 @@ sign_detector/
 ├── checks/model_standards.json  Model Advisor 검사 목록
 ├── pi/
 │   ├── ncnn/ncnn_infer.cpp/.h     NCNN 추론 (모델 읽기 · 전처리 · 추론). PC 시뮬레이션은 Infer/Sim이 바로 부름
-│   ├── ncnn/ncnn_infer_pi.cpp/.h  Pi 코드 생성용 (Infer/Pi NCNN이 부름): ncnn_infer + 코어 지정, 카메라 정지 감지, FPS 로그, HIL 훅
+│   ├── ncnn/ncnn_infer_pi.cpp/.h  Pi 코드 생성용 (Infer/Pi NCNN이 부름): ncnn_infer + 코어 지정, 카메라 정지 감지, FPS 로그, 인식 정지 시험 훅
 │   ├── ncnn/ncnn_sim_paths.m      PC용 NCNN 경로 (Windows / Linux, unit_recognize 사용자 지정 코드에서 부름)
 │   ├── pi_postcodegen.m           코드 생성 후 Pi 빌드 정보 수정 (ncnn_infer · ncnn_infer_pi 소스, NCNN 링크, C++20)
 │   └── libcamera_compat.h         Pi 카메라 블록과 libcamera 0.7 호환
@@ -142,15 +142,15 @@ sign_detector/
 │   ├── make_unit_cases.m          엑셀 → 테스트 파일 생성
 │   ├── make_recognize_inputs.m    인식 테스트용 이미지 입력(.mat) 생성
 │   ├── <모델>_inputs/             이미지 입력 (.mat, 시트별)
-│   └── hil/
-│       ├── HilTest.m              HIL 테스트 7개 (요구사항별 판정)
-│       ├── hil.sh                 Pi에서 돌리는 HIL 시나리오 (HilTest가 올려서 실행)
+│   └── target/
+│       ├── TargetTest.m           타깃 보드 테스트 7개 (요구사항별 판정)
+│       ├── target_test.sh         Pi에서 돌리는 테스트 시나리오 (TargetTest가 올려서 실행)
 │       ├── DeployToPi.m           Process Advisor 태스크: Pi 빌드 · 배포
-│       └── RunHilTests.m          Process Advisor 태스크: HIL 테스트 실행
+│       └── RunTargetTests.m       Process Advisor 태스크: 타깃 보드 테스트 실행
 ├── cache/
 │   ├── best_ncnn_model/           학습된 YOLO26n NCNN 모델 (model.ncnn.param/.bin)   ← Git 포함
 │   ├── dataset/raw/               인식 테스트용 샘플 이미지                           ← Git 포함
-│   ├── hil_results/               HIL 측정 원본 (.mat, 테스트마다 생성)              ← Git 제외
+│   ├── target_results/            보드 측정 원본 (.mat, 테스트마다 생성)             ← Git 제외
 │   ├── ncnn_linux/                Linux용 NCNN 라이브러리 (직접 받기)                 ← Git 제외
 │   ├── ncnn_win/                  Windows용 NCNN 라이브러리 (직접 받기)               ← Git 제외
 │   └── sign_detector/             Simulink 캐시 · 코드 생성 · 빌드 결과 (자동 생성)    ← Git 제외
@@ -191,29 +191,33 @@ sign_detector/
 | 커버리지 · 테스트 메트릭 | 테스트 결과 병합, 요구사항 기반 테스트 메트릭 | Simulink Coverage, Simulink Check |
 | 코드 생성 | Embedded Coder (ERT, C++) | Embedded Coder |
 | 배포 | Pi 빌드(참조 모델 강제 재빌드) | Raspberry Pi Blockset |
-| HIL | Pi에서 실제로 실행하고 can1에서 송신을 기록해 판정, 7개 | MATLAB Unit Test |
+| 타깃 보드 테스트 | Pi에서 실제로 실행하고 can1에서 송신을 기록해 자동 판정, 7개 (고장 주입 포함) | MATLAB Unit Test |
 
 모든 단계는 `processmodel.m`의 Process Advisor 파이프라인 하나로 묶여 있고, 입력이 바뀐 태스크만 다시 실행됩니다. 요구사항마다 구현 위치(Implement)와 검증 테스트(Verify)를 Requirements Toolbox 링크로 연결했습니다.
 
-### HIL 구성
+### 타깃 보드 테스트 구성
+
+배포한 프로그램을 실제 보드 · 카메라 · CAN 버스에서 돌리고, CPU 부하와 고장(CAN 끊김, 모델 파일 없음, 인식 정지)을 넣어 요구사항대로 동작하는지 자동으로 판정합니다.
+
+> **HIL(Hardware-in-the-Loop) 테스트는 아닙니다.** HIL 장비(실시간 시뮬레이터)로 차량 · 주변 환경을 모의해 보드와 연결하지 않았고, 카메라에 들어가는 영상도 제어하지 않습니다.
 
 ```
  Raspberry Pi
    sign_detector.elf ──▶ can0 ═══ 선 ═══ can1 ──▶ candump -t a (수신 기록)
-   시나리오(tests/hil/hil.sh): CPU 부하, can0 down/up, 모델 파일 숨김, 인식 정지 파일
+   시나리오(tests/target/target_test.sh): CPU 부하, can0 down/up, 모델 파일 숨김, 인식 정지 파일
 ```
 
-- Pi에서 할 일은 `hil.sh`에, 판정은 `HilTest.m`에 나눠 두었습니다. HilTest가 시작할 때 `hil.sh`를 Pi의 `~/sign_detector_project/`에 올리고, 테스트마다 시나리오 하나를 통째로 실행합니다. 스크립트는 판정에 쓸 시각 · 값을 `@이름 값` 줄로(예: `@canDown 1794208619.19`), can1 기록은 candump 줄 그대로 출력합니다.
-- Pi에서 직접 돌려 볼 수도 있습니다: `bash ~/sign_detector_project/hil.sh stall`
+- Pi에서 할 일은 `target_test.sh`에, 판정은 `TargetTest.m`에 나눠 두었습니다. TargetTest가 시작할 때 `target_test.sh`를 Pi의 `~/sign_detector_project/`에 올리고, 테스트마다 시나리오 하나를 통째로 실행합니다. 스크립트는 판정에 쓸 시각 · 값을 `@이름 값` 줄로(예: `@canDown 1794208619.19`), can1 기록은 candump 줄 그대로 출력합니다.
+- Pi에서 직접 돌려 볼 수도 있습니다: `bash ~/sign_detector_project/target_test.sh stall`
 - 실행 파일은 Pi의 `~/MATLAB_ws` 아래에서 가장 최근에 빌드된 `sign_detector.elf`를 씁니다(= `DeployToPi`가 방금 배포한 것).
 
 - 시각은 모두 Pi 시계로 잽니다(`candump -t a`, `date +%s.%N`). 네트워크 지연이 섞이지 않습니다.
 - 처리 속도와 인식 정지는 `ncnn_infer_pi.cpp`(Pi 빌드 전용)의 기능을 씁니다: 5초마다 FPS 로그, `/tmp/stall_infer`가 있는 동안 결과 안 냄.
-- 인식 정지 기능은 `DeployToPi`로 배포한 빌드(`-DNCNN_INFER_HIL`)에만 들어갑니다. Simulink에서 직접 빌드한 실행 파일에는 없어서 `stallStopsSending`이 실패합니다.
+- 인식 정지 기능은 `DeployToPi`로 배포한 빌드(`-DNCNN_INFER_TARGET_TEST`)에만 들어갑니다. Simulink에서 직접 빌드한 실행 파일에는 없어서 `stallStopsSending`이 실패합니다.
 
 ### 요구사항별 검증
 
-| ID | 구현 위치 | MIL 테스트 | HIL 테스트 |
+| ID | 구현 위치 | MIL 테스트 | 타깃 보드 테스트 |
 |---|---|---|---|
 | SWR-01 | `unit_recognize/Subsystem` | 7 | – |
 | SWR-02 | `unit_decide/Fcn`, `sign_detector/Decide_if_ok` | 18 | – |
@@ -227,10 +231,10 @@ sign_detector/
 | SWR-33 | `unit_can_sender/Fcn`, `CAN Tx/Pi CAN` | 1 | `canFailureKeepsRunning` |
 | SWR-34 | `sign_detector/Infer_status`, `unit_can_sender/Fcn` | 3 | `bootStatus`, `noModelStopsAfterBootTimeout` |
 
-실측값은 맨 위 [HIL 결과 요약](#hil-결과-요약)에 있습니다. MIL 테스트 수는 Verify 링크 수라 합계가 39보다 큽니다.<br/>
+실측값은 맨 위 [타깃 보드 테스트 결과 요약](#타깃-보드-테스트-결과-요약)에 있습니다. MIL 테스트 수는 Verify 링크 수라 합계가 39보다 큽니다.<br/>
 ※ SWR-21은 Implement 링크가 아직 없습니다.
 
-### HIL에서 찾아 고친 문제
+### 타깃 보드 테스트에서 찾아 고친 문제
 
 | 증상 | 원인 | 조치 | 결과 |
 |---|---|---|---|
@@ -247,11 +251,11 @@ sign_detector/
 
 **PC**: MATLAB R2026b (Simulink, Embedded Coder, Simulink Test, Simulink Coverage, Simulink Check, Requirements Toolbox, Raspberry Pi Blockset) + [빠른 시작](#빠른-시작)의 NCNN
 
-**Raspberry Pi** (Raspberry Pi OS, Debian 13) — 배포 · HIL에만 필요
+**Raspberry Pi** (Raspberry Pi OS, Debian 13) — 배포 · 타깃 보드 테스트에만 필요
 - NCNN `/usr/local/lib/libncnn.a`, `/usr/local/include/ncnn/`, 그리고 `pi/libcamera_compat.h`를 `/usr/local/include/`에 복사
 - `cache/best_ncnn_model/`을 `/home/pi/sign_detector_project/best_ncnn_model/`로 복사
 - can0(송신) ↔ can1(수신)을 선으로 연결
-- MATLAB에 `raspberrypi` 연결 정보 저장 (배포용), PC에서 `ssh pi` · `scp`가 비밀번호 없이 접속 (HIL 스크립트 업로드 · 실행용)
+- MATLAB에 `raspberrypi` 연결 정보 저장 (배포용), PC에서 `ssh pi` · `scp`가 비밀번호 없이 접속 (테스트 스크립트 업로드 · 실행용)
 
 ### 전체 파이프라인 (Process Advisor)
 
@@ -260,14 +264,14 @@ processAdvisorWindow                              % 앱에서 Run All
 runprocess('GenerateJUnitForProcess', true);      % 또는 CI에서
 ```
 
-결과는 `PA_Results/`에 남습니다(HIL: `PA_Results/hil/`, 측정 원본: `cache/hil_results/`). Pi 없이 돌리려면 `processmodel.m`에서 `includeHilTasks = false`.
+결과는 `PA_Results/`에 남습니다(타깃 보드 테스트: `PA_Results/target/`, 측정 원본: `cache/target_results/`). Pi 없이 돌리려면 `processmodel.m`에서 `includeTargetTasks = false`.
 
-### HIL만 따로
+### 타깃 보드 테스트만 따로
 
 ```matlab
-results = runtests('HilTest', 'Tag', 'basic');   % Pi 설정을 바꾸지 않는 5개 (약 4분)
-results = runtests('HilTest');                    % 고장 시나리오 포함 7개 (약 5분)
-results = runtests('HilTest/bootStatus');         % 테스트 하나만
+results = runtests('TargetTest', 'Tag', 'basic');   % Pi 설정을 바꾸지 않는 5개 (약 4분)
+results = runtests('TargetTest');                    % 고장 시나리오 포함 7개 (약 5분)
+results = runtests('TargetTest/bootStatus');         % 테스트 하나만
 ```
 
 `fault` 태그 테스트는 Pi 설정(can0, 모델 폴더 이름)을 잠깐 바꿨다가 되돌립니다.
@@ -280,9 +284,9 @@ results = runtests('HilTest/bootStatus');         % 테스트 하나만
 - **발열**: 냉각 없이 4코어 부하 60 s면 86.7 °C, 클럭 1500 MHz, 처리 속도 18.8 → 16.8 FPS. 오래 운용하려면 쿨러가 필요합니다.
 - **입력 목록 직접 관리**: 모델이나 C++ 파일을 추가하면 `DeployToPi` 생성자의 입력 목록에도 넣어야 합니다.
 - **설정 제거 예정**: 참조 모델 강제 재빌드에 쓰는 `UpdateModelReferenceTargets`는 R2026b에서 제거 예정 경고가 납니다.
-- **Pi에서 다시 측정 필요**: 태스크 간 전달 방식, 결과가 있는 프레임만 확정에 사용, 카메라 정지 감지, HIL 빌드 전용 인식 정지 기능은 MIL 테스트와 코드 생성으로만 확인했습니다. 맨 위 HIL 결과 요약은 이 변경 전 측정값입니다.
+- **Pi에서 다시 측정 필요**: 태스크 간 전달 방식, 결과가 있는 프레임만 확정에 사용, 카메라 정지 감지, 시험용 빌드 전용 인식 정지 기능은 MIL 테스트와 코드 생성으로만 확인했습니다. 맨 위 타깃 보드 테스트 결과 요약은 이 변경 전 측정값입니다.
 - **카메라 정지 감지의 한계**: 영상이 바이트 단위로 완전히 같은지로 판단합니다. 화면 전체가 포화되거나 완전히 검어서 연속한 영상이 똑같으면 카메라 정지로 봅니다. 요구사항 문서(SWR-32)에는 아직 적지 않았습니다.
-- **HIL 빌드와 일반 빌드**: `DeployToPi` 뒤에 Simulink에서 그냥 빌드하면 바뀐 게 없다고 보고 HIL 빌드(인식 정지 기능 포함)를 그대로 둡니다. 인식 정지 기능이 없는 실행 파일이 필요하면 참조 모델까지 강제로 다시 빌드해야 합니다.
+- **시험용 빌드와 일반 빌드**: `DeployToPi` 뒤에 Simulink에서 그냥 빌드하면 바뀐 게 없다고 보고 시험용 빌드(인식 정지 기능 포함)를 그대로 둡니다. 인식 정지 기능이 없는 실행 파일이 필요하면 참조 모델까지 강제로 다시 빌드해야 합니다.
 
 ---
 
