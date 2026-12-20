@@ -23,8 +23,8 @@ function processmodel(pm)
     includeCodeInspection = false;
     includeGenerateRequirementsReport = false;
     includeIndexModelsTask = false;
-    % Pi 배포 + HIL 테스트 (tests/hil). Pi 전원 · can0↔can1 연결 필요, 약 7분
-    includeHilTasks = true;
+    % Pi 배포 + 타깃 보드 테스트 (tests/target). Pi 전원 · can0↔can1 연결 필요, 약 7분
+    includeTargetTasks = true;
 
     %% Define Shared Path Variables
 
@@ -159,12 +159,12 @@ function processmodel(pm)
         slciTask.ReportFolder = fullfile(defaultResultPath,'code_inspection');
     end
 
-    %% Deploy to Raspberry Pi → Run HIL tests
-    % 모델 · C++가 바뀌면 다시 배포, 배포나 HilTest.m이 바뀌면 HIL 다시 실행
-    if includeHilTasks
+    %% Deploy to Raspberry Pi → Run on-target tests
+    % 모델 · C++가 바뀌면 다시 배포, 배포나 TargetTest.m이 바뀌면 타깃 보드 테스트 다시 실행
+    if includeTargetTasks
         deployTask = pm.addTask(DeployToPi());
-        hilTask = pm.addTask(RunHilTests());
-        hilTask.addInputQueries(padv.builtin.query.GetOutputsOfDependentTask(Task=deployTask));
+        targetTask = pm.addTask(RunTargetTests());
+        targetTask.addInputQueries(padv.builtin.query.GetOutputsOfDependentTask(Task=deployTask));
     end
 
     %% Index Models
@@ -192,8 +192,8 @@ function processmodel(pm)
     if includeTestsPerTestCaseTask && includeMergeTestResultsTask
         mergeTestTask.dependsOn(milTask, "WhenStatus",{'Pass','Fail'});
     end
-    if includeHilTasks
-        hilTask.dependsOn(deployTask);   % 배포가 성공해야 HIL 테스트
+    if includeTargetTasks
+        targetTask.dependsOn(deployTask);   % 배포가 성공해야 타깃 보드 테스트
     end
 
     %% Set Task Run-Order
@@ -253,14 +253,14 @@ function processmodel(pm)
     if includeGenerateRequirementsReport && includeMergeTestResultsTask
         rqmtTask.runsAfter(mergeTestTask);
     end
-    % HIL은 맨 마지막: 정적 검사 · MIL 테스트 · 코드 생성 뒤에 Pi 배포
-    if includeHilTasks && includeGenerateCodeTask
+    % 타깃 보드 테스트는 맨 마지막: 정적 검사 · MIL 테스트 · 코드 생성 뒤에 Pi 배포
+    if includeTargetTasks && includeGenerateCodeTask
         deployTask.runsAfter(codegenTask);
     end
-    if includeHilTasks && includeMergeTestResultsTask
+    if includeTargetTasks && includeMergeTestResultsTask
         deployTask.runsAfter(mergeTestTask);
     end
-    if includeHilTasks && includeGenerateCodeTask && includeAnalyzeModelCode
+    if includeTargetTasks && includeGenerateCodeTask && includeAnalyzeModelCode
         deployTask.runsAfter(psbfTask);
     end
 

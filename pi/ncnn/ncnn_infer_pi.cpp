@@ -24,13 +24,13 @@ static const int W = 640;
 #endif
 
 /* 처리 속도 로그 (SWR-21): 5초마다 "[ncnn_infer] fps 19.6 infer 47.3 ms max 101 ms n 98"
- * (infer: 추론 1회 평균, max: 연속한 두 결과 사이 최대 간격, n: 추론 수). tests/hil/hil.sh가 이 줄을 읽음 */
+ * (infer: 추론 1회 평균, max: 연속한 두 결과 사이 최대 간격, n: 추론 수). tests/target/target_test.sh가 이 줄을 읽음 */
 #define FPS_LOG_SEC 5.0
 
-/* 인식 정지 시험 (SWR-32): STALL_FILE이 있는 동안 -4 (결과 없음). HilTest의 stallStopsSending이 씀
- * NCNN_INFER_HIL을 정의한 빌드에만 들어감 (DeployToPi → pi_postcodegen이 -DNCNN_INFER_HIL을 붙임).
+/* 인식 정지 시험 (SWR-32): STALL_FILE이 있는 동안 -4 (결과 없음). TargetTest의 stallStopsSending이 씀
+ * NCNN_INFER_TARGET_TEST를 정의한 빌드에만 들어감 (DeployToPi → pi_postcodegen이 -DNCNN_INFER_TARGET_TEST를 붙임).
  * /tmp는 누구나 쓸 수 있어서, 일반 빌드에 넣으면 파일 하나로 인식을 멈출 수 있음 */
-#ifdef NCNN_INFER_HIL
+#ifdef NCNN_INFER_TARGET_TEST
 #define STALL_FILE "/tmp/stall_infer"
 #endif
 
@@ -89,8 +89,8 @@ int ncnn_infer_pi_preload(void)
     pin_main_thread(first);
     const int rc = ncnn_infer_load((int)(ncpu - first));
     (void)printf("[ncnn_infer] NCNN on cpu %ld-%ld (of %ld)\n", first, ncpu - 1, ncpu);
-#ifdef NCNN_INFER_HIL
-    (void)printf("[ncnn_infer] HIL stall hook on (%s)\n", STALL_FILE);   /* HilTest가 이 줄로 훅이 있는 빌드인지 확인 */
+#ifdef NCNN_INFER_TARGET_TEST
+    (void)printf("[ncnn_infer] stall test hook on (%s)\n", STALL_FILE);   /* TargetTest가 이 줄로 훅이 있는 빌드인지 확인 */
 #endif
     (void)fflush(stdout);
     return rc;
@@ -159,7 +159,7 @@ int ncnn_infer_pi(const unsigned char *rgb, float *y)
         g_pinned = 1;
     }
     const size_t n = (size_t)H * W * 3;
-#ifdef NCNN_INFER_HIL
+#ifdef NCNN_INFER_TARGET_TEST
     if (access(STALL_FILE, F_OK) == 0) {
         memset(y, 0, sizeof(float) * 8 * 6300);
         return -4;   /* 인식 정지 시험 */
